@@ -1,0 +1,13 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {mkdtempSync,rmSync} from "node:fs";
+import {tmpdir} from "node:os";
+import {join} from "node:path";
+const dir=mkdtempSync(join(tmpdir(),"ash8raf-test-"));process.env.STORE_DB_PATH=join(dir,"test.sqlite");
+const {db,createUser,verifyPassword,sessionUser,createSession,placeOrder,shippingCost,productRow,updateProduct}=await import("../lib/db.js");
+test("catalog initializes with six products",()=>{assert.equal(db().prepare("SELECT count(*) n FROM products").get().n,6)});
+test("password verification and session lookup",()=>{const u=createUser({name:"Customer",email:"customer@example.test",password:"long-test-password"});const stored=db().prepare("SELECT password FROM users WHERE id=?").get(u.id).password;assert.equal(verifyPassword("long-test-password",stored),true);assert.equal(verifyPassword("invalid",stored),false);assert.equal(sessionUser(createSession(u.id)).role,"customer");assert.equal(sessionUser("invalid"),null)});
+test("checkout calculates server-side price and deducts inventory",()=>{const before=db().prepare("SELECT * FROM products WHERE id='nova-lamp'").get();const receipt=placeOrder({name:"Demo Customer",email:"demo@example.test",address:"123 Fictional Lane, Demo City",items:[{id:"nova-lamp",qty:2,color:"Charcoal",price:1}]},null);assert.equal(receipt.total,before.price*2);assert.equal(receipt.status,"Requested");assert.equal(db().prepare("SELECT stock FROM products WHERE id='nova-lamp'").get().stock,before.stock-2);assert.ok(receipt.tracking)});
+test("insufficient quantities and invalid variants are rejected atomically",()=>{const before=db().prepare("SELECT stock FROM products WHERE id='nova-lamp'").get().stock;const body={name:"Demo Customer",email:"demo@example.test",address:"123 Fictional Lane, Demo City",items:[{id:"nova-lamp",qty:1,color:"Charcoal"},{id:"nova-lamp",qty:20,color:"Charcoal"}]};assert.throws(()=>placeOrder(body,null),/Not enough stock/);assert.equal(db().prepare("SELECT stock FROM products WHERE id='nova-lamp'").get().stock,before);assert.throws(()=>placeOrder({...body,items:[{id:"nova-lamp",qty:1,color:"Not a finish"}]},null),/Invalid cart selection/)});
+test("shipping calculation and inventory editor",()=>{assert.equal(shippingCost(7499),695);assert.equal(shippingCost(7500),0);const p=productRow(db().prepare("SELECT * FROM products WHERE id='nova-lamp'").get());assert.equal(updateProduct(p.id,{...p,stock:99}).stock,99);assert.throws(()=>updateProduct(p.id,{...p,stock:-1}),/Invalid/)});
+test.after(()=>{db().close();rmSync(dir,{recursive:true,force:true})});
